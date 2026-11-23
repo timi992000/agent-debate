@@ -296,6 +296,47 @@
       text-align: center;
     }
 
+    .msg.plan {
+      max-width: 100%;
+    }
+
+    .msg.plan .msg-bubble {
+      border-left: 3px solid;
+      border-top-left-radius: 12px;
+    }
+
+    .msg.moderator {
+      max-width: 100%;
+      align-items: center;
+    }
+
+    .msg.moderator .msg-bubble {
+      background: #1f1a0e;
+      border-color: #d2992266;
+      color: #e3b341;
+      max-width: 85%;
+      text-align: center;
+    }
+
+    .msg.conclusion {
+      max-width: 100%;
+    }
+
+    .msg.conclusion .msg-bubble {
+      background: #13233a;
+      border-color: #388bfd;
+      border-radius: 12px;
+      color: #e1e4e8;
+    }
+
+    .stop-btn {
+      border-color: #f8514966;
+      color: #f85149;
+    }
+
+    .stop-btn:hover { background: #2d0f0e; }
+    .stop-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
     .question-bar {
       display: flex;
       gap: 10px;
@@ -331,16 +372,101 @@
       cursor: pointer;
       font-size: 0.85rem;
       transition: all 0.15s;
-      margin-left: auto;
+      text-decoration: none;
     }
 
     .new-debate-btn:hover { border-color: #8b949e; color: #e1e4e8; }
+
+    .header-actions {
+      margin-left: auto;
+      display: flex;
+      gap: 8px;
+    }
+
+    .topic-bar {
+      padding: 12px 24px 0;
+      background: #161b22;
+      color: #f0f6fc;
+      font-weight: 600;
+      font-size: 0.95rem;
+      white-space: pre-wrap;
+    }
+
+    .history {
+      margin-top: 40px;
+      display: none;
+    }
+
+    .history h3 {
+      font-size: 0.85rem;
+      font-weight: 500;
+      color: #8b949e;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 10px;
+    }
+
+    .session-item {
+      position: relative;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 12px 40px 12px 16px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+
+    .session-item:hover { border-color: #388bfd; }
+
+    .session-topic {
+      color: #e1e4e8;
+      font-size: 0.92rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .session-meta {
+      color: #6e7681;
+      font-size: 0.78rem;
+      margin-top: 4px;
+    }
+
+    .session-delete {
+      position: absolute;
+      top: 50%;
+      right: 10px;
+      transform: translateY(-50%);
+      background: none;
+      border: none;
+      color: #6e7681;
+      font-size: 1.2rem;
+      cursor: pointer;
+      padding: 4px 6px;
+    }
+
+    .session-delete:hover { color: #f85149; }
 
     .typing-indicator {
       display: flex;
       gap: 4px;
       padding: 8px 12px;
       align-items: center;
+    }
+
+    .typing-indicator .typing-name {
+      width: auto;
+      height: auto;
+      border-radius: 0;
+      background: none;
+      animation: none;
+      font-size: 0.78rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #8b949e;
+      margin-right: 6px;
     }
 
     .typing-indicator span {
@@ -366,17 +492,21 @@
   <header>
     <h1>Agent Debate</h1>
     <span class="badge" id="status-badge">Bereit</span>
-    <button class="new-debate-btn" id="new-debate-btn" style="display:none" onclick="resetUI()">+ Neue Debatte</button>
+    <div class="header-actions">
+      <a class="new-debate-btn" id="export-md" style="display:none" title="Als Markdown herunterladen">↓ Markdown</a>
+      <a class="new-debate-btn" id="export-json" style="display:none" title="Als JSON herunterladen">↓ JSON</a>
+      <button class="new-debate-btn" id="new-debate-btn" style="display:none" onclick="resetUI()">+ Neue Debatte</button>
+    </div>
   </header>
 
   <!-- Setup -->
   <div class="setup-panel" id="setup-panel">
     <h2>Lass sie streiten.</h2>
-    <p>Gib ein Thema ein — KI-Agents übernehmen den Rest.</p>
+    <p>Wirf ein Thema rein — die Agents diskutieren frei, bis alles gesagt ist.</p>
 
     <div class="form-group">
-      <label>Thema oder These</label>
-      <input type="text" id="topic-input" placeholder='z.B. "KI wird den Arbeitsmarkt zerstören"' />
+      <label>Thema, These oder Anforderung</label>
+      <textarea id="topic-input" rows="3" placeholder='z.B. "KI wird den Arbeitsmarkt zerstören" oder "Wir brauchen eine Offline-Funktion in der App"'></textarea>
     </div>
 
     <div class="controls-row">
@@ -390,20 +520,20 @@
       </div>
 
       <div class="control-box">
-        <label>Diskussionsrunden</label>
+        <label>Max. Beiträge</label>
         <div class="stepper">
-          <button onclick="changeRounds(-1)">−</button>
-          <span id="round-count">3</span>
-          <button onclick="changeRounds(1)">+</button>
+          <button onclick="changeMaxMessages(-10)">−</button>
+          <span id="max-messages">60</span>
+          <button onclick="changeMaxMessages(10)">+</button>
         </div>
       </div>
 
       <div class="control-box">
-        <label>Abstimmungsmodus</label>
+        <label>Abschluss</label>
         <div class="mode-buttons">
-          <button class="mode-btn" data-mode="majority" onclick="selectMode(this)">Mehrheit</button>
-          <button class="mode-btn" data-mode="unanimous" onclick="selectMode(this)">Einstimmig</button>
-          <button class="mode-btn" data-mode="discussion" onclick="selectMode(this)">Nur Diskussion</button>
+          <button class="mode-btn" data-mode="conclusion" onclick="selectMode(this)">Nur Fazit</button>
+          <button class="mode-btn" data-mode="majority" onclick="selectMode(this)">Fazit + Mehrheit</button>
+          <button class="mode-btn" data-mode="unanimous" onclick="selectMode(this)">Fazit + Einstimmig</button>
         </div>
       </div>
 
@@ -419,31 +549,42 @@
     </div>
 
     <button class="start-btn" id="start-btn" onclick="startDebate()">Debatte starten →</button>
+
+    <div class="history" id="history">
+      <h3>Frühere Diskussionen</h3>
+      <div id="session-list"></div>
+    </div>
   </div>
 
   <!-- Debate view -->
   <div class="debate-view" id="debate-view">
+    <div class="topic-bar" id="topic-bar"></div>
     <div class="personas-bar" id="personas-bar"></div>
     <div class="chat-area" id="chat-area">
       <div class="typing-indicator" id="typing">
-        <span></span><span></span><span></span>
+        <span class="typing-name" id="typing-name">Moderator</span><span></span><span></span><span></span>
       </div>
     </div>
     <div class="question-bar">
-      <input type="text" id="question-input" placeholder="Frage an die Runde einwerfen..." onkeydown="if(e.key==='Enter')sendQuestion()" />
-      <button class="send-btn" onclick="sendQuestion()">Frage stellen</button>
+      <input type="text" id="question-input" placeholder="Frage oder Einwand in die Runde werfen..." />
+      <button class="send-btn" onclick="sendQuestion()">Einwerfen</button>
+      <button class="send-btn" id="skip-btn" style="display:none" onclick="skipClarify()">Überspringen</button>
+      <button class="send-btn stop-btn" id="stop-btn" onclick="stopDebate()">Beenden</button>
     </div>
   </div>
 
   <script>
     let agentCount = 5;
-    let roundCount = 3;
-    let selectedMode = "majority";
+    let maxMessages = 60;
+    let selectedMode = "conclusion";
+    let messageCount = 0;
+    let eventSource = null;
+    let running = false;
     let selectedLang = "Deutsch";
     let currentDebateId = null;
 
     // Init selections
-    document.querySelector('[data-mode="majority"]').classList.add("active");
+    document.querySelector('[data-mode="conclusion"]').classList.add("active");
     document.querySelector('[data-lang="Deutsch"]').classList.add("active");
 
     function changeAgents(delta) {
@@ -451,9 +592,9 @@
       document.getElementById("agent-count").textContent = agentCount;
     }
 
-    function changeRounds(delta) {
-      roundCount = Math.max(1, Math.min(6, roundCount + delta));
-      document.getElementById("round-count").textContent = roundCount;
+    function changeMaxMessages(delta) {
+      maxMessages = Math.max(10, Math.min(200, maxMessages + delta));
+      document.getElementById("max-messages").textContent = maxMessages;
     }
 
     function selectMode(btn) {
@@ -479,35 +620,98 @@
       const res = await fetch("/api/debate/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic, rounds: roundCount, agentCount, mode: selectedMode, language: selectedLang }),
+        body: JSON.stringify({ topic, maxMessages, agentCount, mode: selectedMode, language: selectedLang }),
       });
 
       const { id } = await res.json();
-      currentDebateId = id;
-
-      document.getElementById("setup-panel").style.display = "none";
-      document.getElementById("debate-view").classList.add("active");
-      document.getElementById("new-debate-btn").style.display = "block";
+      showDebateView(id, topic, true);
+      running = true;
+      document.getElementById("stop-btn").disabled = false;
+      document.getElementById("stop-btn").textContent = "Beenden";
       document.getElementById("status-badge").textContent = "Live";
 
       connectSSE(id);
     }
 
+    function showDebateView(id, topic, live) {
+      currentDebateId = id;
+      messageCount = 0;
+      document.getElementById("setup-panel").style.display = "none";
+      document.getElementById("debate-view").classList.add("active");
+      document.getElementById("new-debate-btn").style.display = "block";
+      document.getElementById("topic-bar").textContent = topic;
+      document.querySelector(".question-bar").style.display = live ? "flex" : "none";
+      document.getElementById("typing").style.display = live ? "flex" : "none";
+      for (const [elId, format] of [["export-md", "md"], ["export-json", "json"]]) {
+        const link = document.getElementById(elId);
+        link.href = `/api/sessions/${id}/export?format=${format}`;
+        link.style.display = "block";
+      }
+    }
+
+    async function openSession(id) {
+      const res = await fetch(`/api/sessions/${id}`);
+      if (!res.ok) return;
+      const session = await res.json();
+      showDebateView(id, session.options.topic, false);
+      for (const msg of session.messages) handleMessage(msg);
+      document.getElementById("status-badge").textContent =
+        session.status === "running" ? `Läuft noch · Stand: ${messageCount} Beiträge` : `Archiv · ${messageCount} Beiträge`;
+      document.getElementById("chat-area").scrollTop = 0;
+    }
+
+    async function loadSessions() {
+      let sessions = [];
+      try {
+        sessions = await (await fetch("/api/sessions")).json();
+      } catch {}
+      document.getElementById("history").style.display = sessions.length ? "block" : "none";
+      const list = document.getElementById("session-list");
+      list.innerHTML = "";
+      const statusLabel = { done: "", running: " · läuft", error: " · Fehler", aborted: " · abgebrochen" };
+      for (const s of sessions) {
+        const item = document.createElement("div");
+        item.className = "session-item";
+        item.onclick = () => openSession(s.id);
+        const date = new Date(s.createdAt).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+        item.innerHTML = `
+          <div class="session-topic">${escHtml(s.topic)}</div>
+          <div class="session-meta">${date} · ${s.messageCount} Beiträge${statusLabel[s.status] ?? ""}${s.personas.length ? " · " + escHtml(s.personas.join(", ")) : ""}</div>
+          ${s.status === "running" ? "" : `<button class="session-delete" title="Löschen">×</button>`}`;
+        item.querySelector(".session-delete")?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          deleteSession(s.id, s.topic);
+        });
+        list.appendChild(item);
+      }
+    }
+
+    async function deleteSession(id, topic) {
+      if (!confirm(`Diskussion „${topic.slice(0, 80)}“ wirklich löschen?`)) return;
+      await fetch(`/api/sessions/${id}`, { method: "DELETE" });
+      loadSessions();
+    }
+
     function connectSSE(id) {
       const es = new EventSource(`/api/debate/${id}/events`);
+      eventSource = es;
 
       es.onmessage = (e) => {
         const msg = JSON.parse(e.data);
         handleMessage(msg);
         if (msg.type === "done" || msg.type === "error") {
           es.close();
-          document.getElementById("status-badge").textContent = msg.type === "error" ? "Fehler" : "Fertig";
+          running = false;
+          setClarifyMode(false);
+          document.getElementById("status-badge").textContent = msg.type === "error" ? "Fehler" : `Fertig · ${messageCount} Beiträge`;
           document.getElementById("typing").style.display = "none";
+          document.getElementById("stop-btn").disabled = true;
         }
       };
 
       es.onerror = () => {
         es.close();
+        running = false;
         document.getElementById("status-badge").textContent = "Verbindungsfehler";
       };
     }
@@ -532,12 +736,21 @@
         return;
       }
 
+      if (msg.type === "typing") {
+        const name = document.getElementById("typing-name");
+        name.textContent = msg.personaName;
+        name.style.color = msg.color;
+        return;
+      }
+
       const el = document.createElement("div");
 
       if (msg.type === "system") {
         el.className = "msg system";
         el.innerHTML = `<div class="msg-bubble">${escHtml(msg.content)}</div>`;
       } else if (msg.type === "message") {
+        messageCount++;
+        document.getElementById("status-badge").textContent = `Live · ${messageCount} Beiträge`;
         el.className = "msg";
         el.innerHTML = `
           <div class="msg-header">
@@ -555,6 +768,34 @@
             <span style="color:#484f58;font-weight:400">stimmt ab</span>
           </div>
           <div class="msg-bubble" style="border-left-color:${msg.color}">${formatContent(msg.content)}</div>`;
+      } else if (msg.type === "user") {
+        renderUserMessage(msg.content);
+        return;
+      } else if (msg.type === "plan") {
+        el.className = "msg plan";
+        el.innerHTML = `
+          <div class="msg-header">
+            <div class="msg-dot" style="background:${msg.color}"></div>
+            <span style="color:${msg.color}">${escHtml(msg.personaName)}</span>
+            <span style="color:#484f58;font-weight:400">· konkreter Plan</span>
+          </div>
+          <div class="msg-bubble" style="border-left-color:${msg.color}">${formatContent(msg.content)}</div>`;
+      } else if (msg.type === "clarify") {
+        el.className = "msg moderator";
+        el.innerHTML = `
+          <div class="msg-header"><span style="color:#d29922">Rückfragen des Moderators</span></div>
+          <div class="msg-bubble" style="text-align:left">${formatContent(msg.content)}</div>`;
+        if (running) setClarifyMode(true);
+      } else if (msg.type === "moderator") {
+        el.className = "msg moderator";
+        el.innerHTML = `
+          <div class="msg-header"><span style="color:#d29922">Moderator greift ein</span></div>
+          <div class="msg-bubble">${formatContent(msg.content)}</div>`;
+      } else if (msg.type === "conclusion") {
+        el.className = "msg conclusion";
+        el.innerHTML = `
+          <div class="msg-header"><span style="color:#79c0ff">Fazit des Moderators</span></div>
+          <div class="msg-bubble">${formatContent(msg.content)}</div>`;
       } else if (msg.type === "result") {
         el.className = "msg result";
         el.innerHTML = `<div class="msg-bubble">${formatContent(msg.content)}</div>`;
@@ -563,8 +804,34 @@
         el.innerHTML = `<div class="msg-bubble" style="border-color:#f85149;background:#2d0f0e">Fehler: ${escHtml(msg.content)}</div>`;
       }
 
+      if (msg.type !== "system") {
+        const name = document.getElementById("typing-name");
+        name.textContent = "Moderator";
+        name.style.color = "";
+      }
+
       chat.insertBefore(el, typing);
       chat.scrollTop = chat.scrollHeight;
+    }
+
+    function setClarifyMode(on) {
+      document.getElementById("skip-btn").style.display = on ? "block" : "none";
+      const input = document.getElementById("question-input");
+      input.placeholder = on ? "Beantworte die Rückfragen — alles in einer Nachricht..." : "Frage oder Einwand in die Runde werfen...";
+      if (on) input.focus();
+    }
+
+    async function skipClarify() {
+      setClarifyMode(false);
+      if (currentDebateId) await fetch(`/api/debate/${currentDebateId}/skip`, { method: "POST" });
+    }
+
+    async function stopDebate() {
+      if (!currentDebateId || !running) return;
+      const btn = document.getElementById("stop-btn");
+      btn.disabled = true;
+      btn.textContent = "Wird beendet...";
+      await fetch(`/api/debate/${currentDebateId}/stop`, { method: "POST" });
     }
 
     async function sendQuestion() {
@@ -574,6 +841,7 @@
       if (!question) return;
 
       input.value = "";
+      setClarifyMode(false);
 
       await fetch(`/api/debate/${currentDebateId}/question`, {
         method: "POST",
@@ -581,9 +849,11 @@
         body: JSON.stringify({ question }),
       });
 
-      // Show locally
+      renderUserMessage(question);
+    }
+
+    function renderUserMessage(text) {
       const chat = document.getElementById("chat-area");
-      const typing = document.getElementById("typing");
       const el = document.createElement("div");
       el.className = "msg";
       el.style.alignSelf = "flex-end";
@@ -591,22 +861,31 @@
         <div class="msg-header" style="justify-content:flex-end">
           <span style="color:#8b949e">Du</span>
         </div>
-        <div class="msg-bubble" style="background:#1c3555;border-color:#388bfd66">${escHtml(question)}</div>`;
-      chat.insertBefore(el, typing);
+        <div class="msg-bubble" style="background:#1c3555;border-color:#388bfd66">${escHtml(text)}</div>`;
+      chat.insertBefore(el, document.getElementById("typing"));
       chat.scrollTop = chat.scrollHeight;
     }
 
     function resetUI() {
+      // Don't leave the old debate occupying the model in the background
+      if (running && currentDebateId) fetch(`/api/debate/${currentDebateId}/stop`, { method: "POST" });
+      eventSource?.close();
+      running = false;
       currentDebateId = null;
+      setClarifyMode(false);
       document.getElementById("setup-panel").style.display = "block";
       document.getElementById("debate-view").classList.remove("active");
       document.getElementById("new-debate-btn").style.display = "none";
+      document.getElementById("export-md").style.display = "none";
+      document.getElementById("export-json").style.display = "none";
       document.getElementById("status-badge").textContent = "Bereit";
       document.getElementById("start-btn").disabled = false;
       document.getElementById("start-btn").textContent = "Debatte starten →";
-      document.getElementById("chat-area").innerHTML = `<div class="typing-indicator" id="typing"><span></span><span></span><span></span></div>`;
+      document.getElementById("chat-area").innerHTML = `<div class="typing-indicator" id="typing"><span class="typing-name" id="typing-name">Moderator</span><span></span><span></span><span></span></div>`;
       document.getElementById("personas-bar").innerHTML = "";
       document.getElementById("topic-input").value = "";
+      document.getElementById("topic-bar").textContent = "";
+      loadSessions();
     }
 
     function escHtml(s) {
@@ -615,9 +894,12 @@
 
     function formatContent(s) {
       return escHtml(s)
+        .replace(/^#{1,6}\s*(.+)$/gm, "<strong>$1</strong>")
         .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
         .replace(/\n/g, "<br>");
     }
+
+    loadSessions();
 
     document.getElementById("question-input").addEventListener("keydown", e => {
       if (e.key === "Enter") sendQuestion();
