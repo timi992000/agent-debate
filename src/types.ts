@@ -7,7 +7,7 @@ export interface Persona {
 }
 
 export interface Message {
-  type: "message" | "plan" | "user" | "moderator" | "clarify" | "system" | "typing" | "vote" | "result" | "conclusion" | "personas" | "error" | "done";
+  type: "message" | "plan" | "user" | "moderator" | "clarify" | "confirm" | "system" | "typing" | "vote" | "result" | "conclusion" | "personas" | "error" | "done";
   personaId?: string;
   personaName?: string;
   color?: string;
@@ -29,7 +29,7 @@ export interface DebateOptions {
 export interface DebateControl {
   takeQuestions(): string[];
   stopRequested(): boolean;
-  /** The user chose to skip the moderator's clarifying questions. */
+  /** The user skipped the current question to them. Consumes the request, so it only skips one question. */
   skipRequested(): boolean;
 }
 
@@ -60,6 +60,8 @@ export interface DebateState {
   /** Request mode: what the moderator asked up front, and the user's answer (empty if skipped). */
   clarifyingQuestions: string;
   userAnswers: string;
+  /** Everything the user wrote themselves (request, answers, corrections) — the only valid source for constraint quotes. */
+  userStatements: string[];
   /** Request mode: the user's hard constraints, extracted from request and answers. */
   constraints: string[];
   /** Request mode: every option proposed so far, so early ideas survive into the conclusion. */

@@ -171,6 +171,9 @@ export function toMarkdown(session: Session): string {
       case "clarify":
         out.push(`> **Rückfragen des Moderators:**`, `> ${m.content.replace(/\n/g, "\n> ")}`, "");
         break;
+      case "confirm":
+        out.push(`> **Deine Vorgaben:**`, `> ${m.content.replace(/\n/g, "\n> ")}`, "");
+        break;
       case "plan":
         if (section !== "plans") {
           out.push("## Konkrete Pläne", "");

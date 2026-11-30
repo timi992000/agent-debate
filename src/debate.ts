@@ -1,4 +1,3 @@
-import OpenAI from "openai";
 import type {
   Persona,
   Message,
@@ -10,16 +9,17 @@ import type {
   TopicKind,
 } from "./types.js";
 
-const OLLAMA_BASE_URL = process.env.OLLAMA_URL ?? "http://localhost:11434/v1";
+// Ollama's native API, not its OpenAI-compatible one: only the native API lets us set the context
+// window per request. Ollama's default (4096 tokens) silently drops the start of longer prompts — the
+// persona and the user's constraints. Older configs pointed OLLAMA_URL at …/v1, so strip that.
+const OLLAMA_BASE_URL = (process.env.OLLAMA_URL ?? "http://localhost:11434").replace(/\/v1\/?$/, "");
 export const MODEL = process.env.OLLAMA_MODEL ?? "gemma4";
 // Thinking models (gemma4, gpt-oss, qwen3 …) otherwise burn the token budget before answering.
 const REASONING_EFFORT = process.env.OLLAMA_REASONING_EFFORT ?? "none";
+const NUM_CTX = Number(process.env.OLLAMA_NUM_CTX) || 16384;
 const DEBUG = !!process.env.DEBATE_DEBUG;
 
-const client = new OpenAI({
-  baseURL: OLLAMA_BASE_URL,
-  apiKey: "ollama", // Ollama ignores this but the client requires a value
-});
+type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 /**
  * Stronger model for the few judgment calls (clarifying questions, moderator checks, reality check,
@@ -33,8 +33,9 @@ const JUDGE_REASONING_EFFORT =
 async function resolveJudgeModel(): Promise<string> {
   if (process.env.OLLAMA_JUDGE_MODEL) return process.env.OLLAMA_JUDGE_MODEL;
   try {
-    const { data } = await client.models.list();
-    if (data.some((m) => m.id === "gpt-oss:20b")) return "gpt-oss:20b";
+    const res = await fetch(`${OLLAMA_BASE_URL}/api/tags`);
+    const { models } = (await res.json()) as { models: { name: string }[] };
+    if (models.some((m) => m.name === "gpt-oss:20b")) return "gpt-oss:20b";
   } catch {
     // Ollama not reachable yet — fall back to the conversation model
   }
@@ -53,7 +54,7 @@ const CHECK_INTERVAL = 10;
 /** Request mode: how many options get a concrete plan at the end. */
 const MAX_PLANS = 3;
 /** Upper bound when retrying truncated judge calls. */
-const MAX_JUDGE_TOKENS = 16000;
+const MAX_JUDGE_TOKENS = 12000;
 /** Request mode: how long to wait for answers to the clarifying questions before continuing. */
 const CLARIFY_TIMEOUT_MS = 15 * 60 * 1000;
 /** Hard caps on contribution length; small models drift into long, multi-paragraph answers. */
@@ -75,6 +76,7 @@ export async function* runDebate(opts: DebateOptions, control: DebateControl): A
     summarizedUpTo: 0,
     clarifyingQuestions: "",
     userAnswers: "",
+    userStatements: [topic],
     constraints: [],
     options: [],
     optionsUpTo: 0,
@@ -107,6 +109,7 @@ export async function* runDebate(opts: DebateOptions, control: DebateControl): A
       const answer = await waitForAnswer(control);
       if (answer) {
         state.userAnswers = answer;
+        state.userStatements.push(answer);
         state.history.push({ speaker: "user", content: answer });
       } else if (!control.stopRequested()) {
         yield sys("Weiter ohne Antworten auf die Rückfragen.");
@@ -115,8 +118,19 @@ export async function* runDebate(opts: DebateOptions, control: DebateControl): A
     if (!control.stopRequested()) {
       state.constraints = await extractConstraints(state, language);
       if (state.constraints.length > 0) {
-        const text = `Ich halte deine Vorgaben fest — daran wird jeder Vorschlag gemessen:\n${state.constraints.map((c) => `- ${c}`).join("\n")}`;
-        yield { type: "moderator", content: text, timestamp: Date.now() };
+        // The constraints steer every later judgment, so the user gets to correct misreadings first.
+        yield {
+          type: "confirm",
+          content: `So verstehe ich deine Vorgaben — daran wird jeder Vorschlag gemessen:\n${formatConstraints(state)}\n\nStimmt das? Schreib Korrekturen oder Ergänzungen, oder klick „Passt so“.`,
+          timestamp: Date.now(),
+        };
+        const correction = await waitForAnswer(control);
+        if (correction) {
+          state.userAnswers = [state.userAnswers, `Korrektur zu den Vorgaben: ${correction}`].filter(Boolean).join("\n\n");
+          state.userStatements.push(correction);
+          state.constraints = await extractConstraints(state, language, correction);
+          yield { type: "moderator", content: `Korrigiert — das gilt jetzt:\n${formatConstraints(state)}`, timestamp: Date.now() };
+        }
       }
     }
   }
@@ -166,6 +180,18 @@ export async function* runDebate(opts: DebateOptions, control: DebateControl): A
       }
       if (check.status === "productive") {
         stalledChecks = 0;
+      } else if (check.userQuestion && state.kind === "request") {
+        // Only the user can settle this (their wishes, their situation) — ask them, not the advisors.
+        stalledChecks++;
+        yield { type: "clarify", content: check.userQuestion, timestamp: Date.now() };
+        const answer = await waitForAnswer(control);
+        if (answer) {
+          state.userAnswers = [state.userAnswers, `Nachfrage des Moderators: ${check.userQuestion}\nAntwort: ${answer}`].join("\n\n");
+          state.userStatements.push(answer);
+          state.history.push({ speaker: "user", content: answer });
+          state.constraints = await extractConstraints(state, language, answer);
+          yield { type: "moderator", content: `Aktualisierte Vorgaben:\n${formatConstraints(state)}`, timestamp: Date.now() };
+        }
       } else {
         stalledChecks++;
         if (check.interjection) {
@@ -241,25 +267,31 @@ export async function* runDebate(opts: DebateOptions, control: DebateControl): A
   yield { type: "done", content: "", timestamp: Date.now() };
 }
 
-async function chat(
-  messages: OpenAI.Chat.ChatCompletionMessageParam[],
-  maxTokens: number,
-  judge = false
-): Promise<string> {
-  // Reasoning tokens count against max_tokens, so long judge outputs can get cut off mid-answer;
-  // retry with a bigger budget instead of returning a truncated plan or an empty conclusion.
-  for (let budget = maxTokens; ; budget *= 2) {
-    const res = await client.chat.completions.create({
-      model: judge ? JUDGE_MODEL : MODEL,
-      max_tokens: budget,
-      messages,
-      // Ollama accepts "none", which the SDK's types don't know about.
-      reasoning_effort: (judge ? JUDGE_REASONING_EFFORT : REASONING_EFFORT) as OpenAI.ReasoningEffort,
+async function chat(messages: ChatMessage[], maxTokens: number, judge = false): Promise<string> {
+  const model = judge ? JUDGE_MODEL : MODEL;
+  const effort = judge ? JUDGE_REASONING_EFFORT : REASONING_EFFORT;
+  // Reasoning tokens count against num_predict, so long judge outputs can get cut off mid-answer;
+  // retry once with a bigger budget. No more than that: a model that is still going at the cap is
+  // looping, and waiting longer only burns minutes.
+  for (let budget = maxTokens; ; budget = Math.min(budget * 2, MAX_JUDGE_TOKENS)) {
+    const res = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: false,
+        think: effort === "none" ? false : effort,
+        options: { num_ctx: NUM_CTX, num_predict: budget },
+      }),
     });
-    const choice = res.choices[0];
-    if (!judge || choice?.finish_reason !== "length" || budget >= MAX_JUDGE_TOKENS) {
-      return choice?.message?.content?.trim() ?? "";
+    if (!res.ok) throw new Error(`Ollama-Fehler ${res.status} bei ${model}: ${(await res.text()).slice(0, 200)}`);
+    const data = (await res.json()) as { message?: { content?: string }; done_reason?: string; prompt_eval_count?: number };
+    if (DEBUG && (data.prompt_eval_count ?? 0) > NUM_CTX * 0.9) {
+      console.log(`[chat] prompt uses ${data.prompt_eval_count} of ${NUM_CTX} context tokens`);
     }
+    const content = data.message?.content?.trim() ?? "";
+    if (!judge || data.done_reason !== "length" || budget >= MAX_JUDGE_TOKENS) return content;
     if (DEBUG) console.log(`[chat] truncated at ${budget} tokens, retrying`);
   }
 }
@@ -308,6 +340,7 @@ async function* finishRequest(state: DebateState, withRecommendations: boolean, 
         // A revision that got cut off is worse than the reviewed draft
         if (isCompletePlan(revised) || !isCompletePlan(plan)) plan = revised || plan;
       }
+      if (!isCompletePlan(plan)) plan = (await writePlan(pick.persona, pick.assessment, state, language)) || plan;
       plans.push({ option: pick.assessment.option.name, persona: pick.persona, plan });
       yield {
         type: "plan",
@@ -338,11 +371,56 @@ async function* finishRequest(state: DebateState, withRecommendations: boolean, 
   }
 
   yield sys("Der Moderator fasst zusammen...");
-  yield {
-    type: "conclusion",
-    content: await writeConclusion(state, plans, assessed, recommendations, language),
-    timestamp: Date.now(),
-  };
+  let conclusion = await writeConclusion(state, plans, assessed, recommendations, language);
+  // Last line of defence against invented facts about the user and options nobody discussed.
+  const issues = await reviewConclusion(conclusion, state, plans, assessed, language);
+  if (issues.length > 0) {
+    conclusion = (await writeConclusion(state, plans, assessed, recommendations, language, { draft: conclusion, issues })) || conclusion;
+  }
+  yield { type: "conclusion", content: conclusion, timestamp: Date.now() };
+}
+
+async function reviewConclusion(
+  conclusion: string,
+  state: DebateState,
+  plans: Plan[],
+  assessed: Assessment[],
+  language: string
+): Promise<string[]> {
+  const text = await chat(
+    [
+      {
+        role: "user",
+        content: `Check this closing summary of an advice round against the facts.
+
+Request: """${state.topic}"""
+
+${userInfoBlock(state)}
+
+Options from the reality check: ${assessed.map((a) => `${a.option.name} (${a.keep ? "kept" : "dropped"})`).join("; ") || "(none)"}
+Plans: ${plans.map((p) => p.option).join("; ") || "(none)"}
+
+Summary:
+${conclusion}
+
+List concrete problems only, if any:
+- statements about the user (hours, skills, budget, preferences) that contradict or go beyond the user's constraints and answers
+- options mentioned that are neither in the reality check nor in the plans
+- an option listed as discarded/"Verworfen" although the reality check kept it
+- prices, platforms or numbers that differ from the recommended plan
+- a recommendation that violates one of the user's constraints, or ignores their stated skills and preferences without saying why
+Write each problem as one sentence in ${language}. If the summary is fine, return an empty list.
+
+Respond ONLY with JSON: {"issues": []}`,
+      },
+    ],
+    4000,
+    true
+  );
+  const parsed = parseJson<{ issues?: string[] }>(text);
+  const issues = (parsed?.issues ?? []).filter((i) => typeof i === "string" && i.trim());
+  if (DEBUG) console.log("[review conclusion]", issues.join(" | ") || "ok");
+  return issues;
 }
 
 async function askClarifyingQuestions(state: DebateState, language: string): Promise<string> {
@@ -373,24 +451,63 @@ async function waitForAnswer(control: DebateControl): Promise<string | null> {
   return null;
 }
 
-async function extractConstraints(state: DebateState, language: string): Promise<string[]> {
+/**
+ * Turns the user's own words into constraints. With `update`, the existing list is patched instead of
+ * rebuilt — a rebuild lets a narrow correction ("data is an interest, not experience") spill over
+ * into unrelated items ("…so no programming skills either").
+ */
+async function extractConstraints(state: DebateState, language: string, update?: string): Promise<string[]> {
+  const patch = update && state.constraints.length > 0
+    ? `\nCurrent list:\n${formatConstraints(state)}\n\nThe user just added: """${update}"""\nApply this to the current list: change, remove or add only the items it actually addresses, and keep every other item exactly as it is (including its quote).\n`
+    : "";
   const text = await chat(
     [
       {
         role: "user",
         content: `A user asks for advice:
 """${state.topic}"""
-${state.userAnswers ? `\nThe user answered clarifying questions:\nQuestions:\n${state.clarifyingQuestions}\nAnswer:\n${state.userAnswers}\n` : ""}
-List the user's goals and hard constraints that every recommendation must respect — only what the user actually stated or clearly implied, never assumptions. Include stated skills, time, budget, and preferences. Each as one short sentence in ${language}. Max. 8.
+${state.userAnswers ? `\nThe user answered clarifying questions:\nQuestions:\n${state.clarifyingQuestions}\nAnswers and corrections:\n${state.userAnswers}\n` : ""}
+${patch}
+List the user's goals and hard constraints that every recommendation must respect. Rules:
+- Quotes must be the user's own words. The moderator's questions are not the user's words — never quote them, and never treat an example from a question as the user's answer.
+- Only what the user actually wrote. Never add anything (no "open to affiliate marketing" unless they said so).
+- Keep their strength: "ohne sich präsentieren zu müssen" stays a strict "no self-presentation", not "little time for self-presentation".
+- Keep their meaning: an interest ("gerne auch Daten") is an interest, not a skill. Numbers stay exact ("bis 10 circa" = about 10 hours).
+- If a later correction contradicts an earlier statement, the correction wins.
+For each, give a short sentence in ${language} addressed as "du", plus the user's exact words it is based on. Max. 8.
 
-Respond ONLY with JSON: {"constraints": ["..."]}`,
+Respond ONLY with JSON: {"constraints": [{"text": "...", "quote": "exact words of the user"}]}`,
       },
     ],
-    1000,
+    1500,
     true
   );
-  const parsed = parseJson<{ constraints?: string[] }>(text);
-  return (parsed?.constraints ?? []).filter((c) => typeof c === "string" && c.trim()).slice(0, 8);
+  const parsed = parseJson<{ constraints?: { text?: string; quote?: string }[] }>(text);
+  const out: string[] = [];
+  for (const c of parsed?.constraints ?? []) {
+    const quote = c?.quote?.replace(/^["„“]|["“”]$/g, "").trim() ?? "";
+    if (!c?.text || !quote) continue;
+    // A constraint without a real quote from the user is the model's invention — drop it.
+    if (!quotedFromUser(quote, state.userStatements)) {
+      if (DEBUG) console.log("[constraint dropped, quote not from user]", c.text, "|", quote);
+      continue;
+    }
+    out.push(`${c.text} („${quote}“)`);
+  }
+  return out.slice(0, 8);
+}
+
+/** True if (nearly) all words of the quote occur in what the user actually wrote. */
+function quotedFromUser(quote: string, statements: string[]): boolean {
+  const words = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter((w) => w.length > 2);
+  const userWords = new Set(statements.flatMap(words));
+  const quoted = words(quote);
+  if (quoted.length === 0) return false;
+  return quoted.filter((w) => userWords.has(w)).length / quoted.length >= 0.8;
+}
+
+function formatConstraints(state: DebateState): string {
+  return state.constraints.map((c) => `- ${c}`).join("\n");
 }
 
 /** Skeptical review of every collected option: who actually pays, and does it respect the constraints? */
@@ -411,11 +528,12 @@ Options that came up:
 ${list}
 
 Assess every option skeptically, like an experienced founder would:
-- Several options are often variations of the same idea. Keep only the best-described one of each group; drop the others with reason "Variante von <name>".
+- Several options are often variations of the same idea. Only when two options have the same payer AND the same kind of work (e.g. both are freelance gigs, both are selling a report), keep the best-described one and drop the other with reason "Variante von <name>". Selling your own work on a marketplace, doing crowdwork tasks, and selling a product are different kinds of work.
 - Who exactly pays the user for this, and why would they? If there is no plausible paying customer or source of money, drop it.
 - Does it violate any of the user's constraints? If so, drop it and name the constraint.
 - Does it rely on skills, knowledge, money, or an audience the user hasn't said they have? Lower the fit and say so.
-- fit: 1 (poor) to 5 (excellent) for this particular user.
+- Where does the first customer come from, without the user promoting themselves? Marketplaces and platforms with built-in demand (freelance marketplaces, crowdwork, app/template stores with search) have a channel. An own product sold via a checkout link, an own site or "posting in a forum" has none until an audience exists — that caps its fit at 3, however automated it is.
+- fit: 1 (poor) to 5 (excellent) — how well it uses the user's stated skills, matches their stated preferences and constraints, and has a realistic channel to the first customer. Speed to the first euro is one factor, not the main one.
 Be strict: keep at most 4 options, and prefer genuinely different approaches.
 Write "payer" and "reason" in ${language}, one sentence each.
 
@@ -511,9 +629,12 @@ Max. 350 words. Output only the plan.${revision}`,
   );
 }
 
-/** The plan prompt's last section; if it's missing, the model was cut off. */
+/** The plan ends with a substantial "Stolpersteine" section that ends on a finished sentence; otherwise it was cut off. */
 function isCompletePlan(plan: string): boolean {
-  return /Stolpersteine/i.test(plan) && plan.trim().length > 300;
+  const idx = plan.search(/Stolpersteine/i);
+  if (idx === -1) return false;
+  const tail = plan.slice(idx).trim();
+  return tail.length > 120 && /[.!?)"“”»*]$/.test(tail);
 }
 
 async function reviewPlan(plan: string, assessment: Assessment, state: DebateState, language: string): Promise<string[]> {
@@ -536,6 +657,7 @@ List concrete problems only, if any:
 - money flowing the wrong way (the user paying others instead of being paid), an unclear or implausible source of the first euro, or unrealistic numbers
 - an optimistic timeline: selling on an own website, Gumroad or Payhip without an existing audience usually takes weeks until the first sale; only marketplaces with built-in demand (e.g. Fiverr, crowdwork platforms) are faster
 - contradictions, e.g. selling something the plan also gives away for free
+- arithmetic that doesn't add up: recompute tasks × minutes per task against the stated hours, sales × price against the stated revenue, and the implied hourly rate
 - platforms or features that likely don't exist and aren't marked "(prüfen)"
 - vague steps without a concrete example, or a first week that doesn't cover 7 days
 Write each problem as one sentence in ${language}. If the plan is fine, return an empty list.
@@ -650,7 +772,7 @@ type CheckStatus = (typeof CHECK_STATUSES)[number];
 async function moderatorCheck(
   state: DebateState,
   language: string
-): Promise<{ status: CheckStatus; interjection: string; note: string }> {
+): Promise<{ status: CheckStatus; interjection: string; userQuestion: string; note: string }> {
   const text = await chat(
     [
       {
@@ -668,20 +790,26 @@ Judge the most recent stretch of the conversation honestly:
 - "exhausted": everything relevant has been said; continuing adds nothing.
 Fake progress is not progress: participants dividing up tasks, promising to research or deliver something, or acting like a project team count as "drifting" — they are only talking, ${state.kind === "request" ? "the user is the one who will act" : "nobody will act on anything"}.
 
-If "circling" or "drifting", write a short interjection as the moderator (1-3 sentences, in ${language}, addressing the participants): name in a few words where things stand, then ask ONE pointed question — either bringing them back to ${state.kind === "request" ? "concrete options for the user (what exactly, where, effort, time until a first result)" : "the core of the topic or an unresolved point"}, or exposing a gap nobody has addressed${state.kind === "request" ? " (e.g. where exactly the money or result comes from in the favoured approach)" : ""}. Never ask anyone to volunteer, take on a task, or do something outside this conversation.
+If "circling" or "drifting", write a short interjection as the moderator (1-3 sentences, in ${language}, addressing the participants): name in a few words where things stand, then ask ONE pointed question — either bringing them back to ${state.kind === "request" ? "concrete options for the user (what exactly, where, effort, time until a first result)" : "the core of the topic or an unresolved point"}, or exposing a gap nobody has addressed${state.kind === "request" ? " (e.g. where exactly the money or result comes from in the favoured approach)" : ""}. Never ask anyone to volunteer, take on a task, or do something outside this conversation.${state.kind === "request" ? `
+If the stall is about something only the user can answer (what they prefer, their situation, a trade-off they must decide), leave "interjection" empty and instead put ONE short question to the user in "userQuestion" (in ${language}, addressed as "du"). Don't ask about anything already listed in the user's constraints or answers.` : ""}
 In "note", give a short reason (one sentence, in ${language}).
 
-Respond ONLY with JSON: {"status": "productive" | "circling" | "drifting" | "consensus" | "exhausted", "interjection": "", "note": ""}`,
+Respond ONLY with JSON: {"status": "productive" | "circling" | "drifting" | "consensus" | "exhausted", "interjection": "", ${state.kind === "request" ? '"userQuestion": "", ' : ""}"note": ""}`,
       },
     ],
     1500,
     true
   );
 
-  const parsed = parseJson<{ status?: string; interjection?: string; note?: string }>(text);
+  const parsed = parseJson<{ status?: string; interjection?: string; userQuestion?: string; note?: string }>(text);
   if (DEBUG) console.log("[check]", text.replace(/\s+/g, " "));
   const status = CHECK_STATUSES.find((s) => s === parsed?.status) ?? "productive";
-  return { status, interjection: parsed?.interjection?.trim() ?? "", note: parsed?.note?.trim() ?? "" };
+  return {
+    status,
+    interjection: parsed?.interjection?.trim() ?? "",
+    userQuestion: parsed?.userQuestion?.trim() ?? "",
+    note: parsed?.note?.trim() ?? "",
+  };
 }
 
 async function agentSpeak(persona: Persona, state: DebateState, cue: string, language: string): Promise<string | null> {
@@ -701,7 +829,7 @@ async function agentSpeak(persona: Persona, state: DebateState, cue: string, lan
 This is only a conversation: you cannot research, build, or deliver anything yourself, and you never promise to. Every action is something the user does. Never assume skills, knowledge, money or contacts the user hasn't mentioned.`
       : `You are in a real, informal discussion — not a formal debate.`;
 
-  const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+  const messages: ChatMessage[] = [
     {
       role: "system",
       content: `You are ${persona.name} — ${persona.role}. ${persona.description}
@@ -898,14 +1026,15 @@ async function writeConclusion(
   plans: Plan[],
   assessed: Assessment[],
   recommendations: { persona: Persona; option: string; reason: string }[],
-  language: string
+  language: string,
+  fix?: { draft: string; issues: string[] }
 ): Promise<string> {
   const sections =
     state.kind === "request"
       ? `**Empfehlung** — which of the concrete plans the user should start with and why, given their constraints (2-3 sentences). It must be one of the plans; follow the advisors' top recommendations unless you have a clear reason, and then say why you deviate.
 **Heute & diese Woche** — a numbered checklist of the first 5 concrete actions for the user, taken from the recommended plan (specific: which site, what to create, what price). Use the plan's platforms, prices and numbers exactly — don't invent new ones.
-**Alternativen** — the other plans in one line each: what · effort · time until first euro · main risk
-**Verworfen** — the options dropped in the reality check, one short line each with the reason
+**Alternativen** — the other plans, then options that passed the reality check but got no plan, one line each: what · effort · time until first euro · main risk
+**Verworfen** — only the options marked DROPPED in the reality check, one short line each with the reason
 **Offen / prüfen** — facts the user should verify before starting (fees, requirements, availability)
 Every action is for the user — the advisors cannot do anything. Use only facts the user actually stated; never attribute skills, knowledge, money or contacts to the user that they didn't mention. Address the user informally (in German: "du", not "Sie").`
       : `**Einigkeit** — what the participants agree on
@@ -926,7 +1055,7 @@ ${contextBlock(state)}
 ${assessed.length ? `\nReality check of all options:\n${assessed.map((a) => `- ${a.option.name}: ${a.keep ? "keep" : "DROPPED"} (fit ${a.fit}/5) — payer: ${a.payer}; ${a.reason}`).join("\n")}\n` : ""}${plans.length ? `\nConcrete plans written by the advisors:\n\n${plans.map((p) => `### ${p.option} (${p.persona.name})\n${p.plan}`).join("\n\n")}\n` : ""}${recommendations.length ? `\nEach advisor's top recommendation:\n${recommendations.map((r) => `- ${r.persona.name}: ${r.option} — ${r.reason}`).join("\n")}\n` : ""}
 Write the closing summary in ${language}, using exactly these sections with bold headings:
 ${sections}
-Translate the headings if the language is not German. Use short bullet points ("- "), no tables. Output only the summary.`,
+Translate the headings if the language is not German. Use short bullet points ("- "), no tables. Output only the summary.${fix ? `\n\nYour previous draft:\n${fix.draft}\n\nA reviewer found these problems — fix all of them, keep everything else:\n${fix.issues.map((i) => `- ${i}`).join("\n")}` : ""}`,
       },
     ],
     6000,

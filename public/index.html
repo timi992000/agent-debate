@@ -785,7 +785,13 @@
         el.innerHTML = `
           <div class="msg-header"><span style="color:#d29922">Rückfragen des Moderators</span></div>
           <div class="msg-bubble" style="text-align:left">${formatContent(msg.content)}</div>`;
-        if (running) setClarifyMode(true);
+        if (running) setClarifyMode(true, "Überspringen");
+      } else if (msg.type === "confirm") {
+        el.className = "msg moderator";
+        el.innerHTML = `
+          <div class="msg-header"><span style="color:#d29922">Deine Vorgaben</span></div>
+          <div class="msg-bubble" style="text-align:left">${formatContent(msg.content)}</div>`;
+        if (running) setClarifyMode(true, "Passt so");
       } else if (msg.type === "moderator") {
         el.className = "msg moderator";
         el.innerHTML = `
@@ -814,10 +820,12 @@
       chat.scrollTop = chat.scrollHeight;
     }
 
-    function setClarifyMode(on) {
-      document.getElementById("skip-btn").style.display = on ? "block" : "none";
+    function setClarifyMode(on, skipLabel = "Überspringen") {
+      const skip = document.getElementById("skip-btn");
+      skip.style.display = on ? "block" : "none";
+      skip.textContent = skipLabel;
       const input = document.getElementById("question-input");
-      input.placeholder = on ? "Beantworte die Rückfragen — alles in einer Nachricht..." : "Frage oder Einwand in die Runde werfen...";
+      input.placeholder = on ? "Antworte hier — alles in einer Nachricht..." : "Frage oder Einwand in die Runde werfen...";
       if (on) input.focus();
     }
 

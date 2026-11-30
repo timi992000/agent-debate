@@ -173,7 +173,7 @@ async function runDebateLoop(id: string, opts: DebateOptions) {
   const control = {
     takeQuestions: () => queue.splice(0),
     stopRequested: () => stopRequests.has(id),
-    skipRequested: () => skipRequests.has(id),
+    skipRequested: () => skipRequests.delete(id),
   };
 
   try {

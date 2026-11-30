@@ -11,8 +11,8 @@ Läuft vollständig lokal mit [Ollama](https://ollama.com). Kein API-Key nötig.
 - **Offenes Ende** — der Moderator beendet die Diskussion, wenn sie sich im Kreis dreht oder alles gesagt ist; alternativ per „Beenden“-Button oder bei Erreichen der maximalen Beitragszahl (10–200)
 - **These oder Anliegen** — bei einer Streitfrage wird debattiert; bei einem Anliegen („Suche nach…“, Anforderung) berät die Runde dich mit konkreten Optionen
 - **Aktiver Moderator** — greift ein, wenn sich die Diskussion im Kreis dreht oder vom Thema abkommt, und beendet sie, wenn nichts Neues mehr kommt
-- **Rückfragen zu Beginn** — bei Anliegen fragt der Moderator erst nach Zeit, Fähigkeiten, Budget o. Ä.; deine Antworten werden zu Vorgaben, an denen jeder Vorschlag gemessen wird (überspringbar)
-- **Realitätscheck** — vor den Plänen wird jede Option geprüft: Wer zahlt wirklich? Verstößt sie gegen deine Vorgaben? Jeder Plan wird zusätzlich gegengelesen und bei Problemen überarbeitet
+- **Rückfragen zu Beginn** — bei Anliegen fragt der Moderator erst nach Zeit, Fähigkeiten, Budget o. Ä.; deine Antworten werden zu Vorgaben (mit deinen Originalworten), die du bestätigen oder korrigieren kannst. Wenn die Runde an deinen Wünschen hängt, fragt der Moderator dich auch zwischendurch
+- **Realitätscheck** — vor den Plänen wird jede Option geprüft: Wer zahlt wirklich? Verstößt sie gegen deine Vorgaben? Jeder Plan wird zusätzlich gegengelesen (inkl. Nachrechnen) und bei Problemen überarbeitet, das Fazit wird gegen deine Vorgaben geprüft
 - **Konkrete Pläne** — bei Anliegen schreiben die Berater zum Schluss für die 2–3 besten Optionen je einen umsetzbaren Plan: was genau, wo und womit, erste Woche Tag für Tag, wann der erste Euro kommt, Stolpersteine
 - **Fazit** — Einigkeit, Streitpunkte und Empfehlung; bei Anliegen eine Checkliste für heute und diese Woche, Alternativen und Verworfenes. Optional zusätzlich Abstimmung bzw. Top-Empfehlung jedes Teilnehmers
 - **Live-Chat-UI** — Nachrichten erscheinen in Echtzeit per SSE
@@ -48,7 +48,8 @@ Dann im Browser öffnen: [http://localhost:3000](http://localhost:3000)
 
 | Umgebungsvariable | Standard | Beschreibung |
 |---|---|---|
-| `OLLAMA_URL` | `http://localhost:11434/v1` | Ollama API-Endpunkt |
+| `OLLAMA_URL` | `http://localhost:11434` | Ollama-Server (ein angehängtes `/v1` wird ignoriert) |
+| `OLLAMA_NUM_CTX` | `16384` | Kontextfenster pro Aufruf; Ollamas Standard (4096) schneidet lange Prompts ab |
 | `OLLAMA_MODEL` | `gemma4` | Zu verwendendes Modell |
 | `OLLAMA_REASONING_EFFORT` | `none` | Denkmodus des Modells (`none`, `low`, `medium`, `high`) |
 | `OLLAMA_JUDGE_MODEL` | `gpt-oss:20b`, falls installiert, sonst `OLLAMA_MODEL` | Stärkeres Modell für Moderator-Urteile, Realitätscheck, Pläne und Fazit |
